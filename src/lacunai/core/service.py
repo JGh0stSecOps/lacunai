@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import gc
 import hashlib
 import json
 import os
+import stat
 import threading
 import time
 from collections.abc import Iterator
@@ -20,6 +23,7 @@ from lacunai.map.fingerprints import assert_identity, fingerprint
 from lacunai.map.index import MapIndex
 from lacunai.map.localize import locate
 from lacunai.restore.checkpoints import (
+    _validated,
     prepare_snapshot,
     restore_snapshot,
     write_edited_checkpoint,
@@ -72,19 +76,80 @@ class Service:
     def _lock(self, model: Path) -> Iterator[None]:
         locks = private_directory(self.workspace, "locks")
         path = secure_path(locks, digest(str(model.absolute())) + ".lock")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError as exc:
-            raise ValueError("checkpoint operation is locked; inspect the existing run") from exc
-        inode = os.fstat(fd).st_ino
-        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("checkpoint lock path is not a private regular file")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EAGAIN):
+                    raise ValueError(
+                        "checkpoint operation is locked; inspect the existing run"
+                    ) from exc
+                raise
+            # Keep the inode in place: unlinking it would let a new caller lock a
+            # different file while this process still holds the old inode.
+            os.ftruncate(fd, 0)
             os.write(fd, json.dumps({"pid": os.getpid(), "checkpoint": str(model)}).encode())
             os.fsync(fd)
             yield
         finally:
             os.close(fd)
-            if not path.is_symlink() and path.exists() and path.stat().st_ino == inode:
-                path.unlink()  # Only this operation's owned lock, never checkpoint data.
+
+    def _check_interrupted_checkpoint(self, model: Path) -> None:
+        """Refuse another edit until an interrupted transaction is verified and restored."""
+        for listed in self.store.list():
+            run = self._reconcile_signed_run(listed["run_id"])
+            directory = self.store.path(run["run_id"])
+            receipt = directory / "snapshot.json"
+            if not receipt.exists():
+                continue
+            snapshot = json.loads(bounded_file(receipt, 32 * 1024**2))
+            if str(model.absolute()) not in (snapshot.get("source"), snapshot.get("output")):
+                continue
+            status = snapshot.get("status")
+            if status == "writing" and not snapshot.get("after_files"):
+                verified, _ = _validated(directory)
+                before = {name: row["sha256"] for name, row in verified["before_files"].items()}
+                if (
+                    verified["source"] == str(model.absolute())
+                    and checkpoint_inventory(model.absolute(), verified["max_bytes"]) == before
+                ):
+                    continue  # No replacement was committed before the after-image journal.
+                raise ValueError("interrupted checkpoint has no verified after-image")
+            if status in {"writing", "restoring"} or (
+                status == "edited" and run["status"] != "complete"
+            ):
+                restore_snapshot(directory, apply=False)
+                raise ValueError(
+                    "interrupted checkpoint transaction requires restoration before another edit"
+                )
+
+    def _reconcile_signed_run(self, run_id: str) -> dict[str, Any]:
+        """Complete a record update interrupted after its report was signed."""
+        current = self.store.get(run_id)
+        directory = self.store.path(run_id)
+        if current["status"] != "running" or not (directory / "signature.json").exists():
+            return current
+        verify_report(directory, self.workspace / "signing" / "public.key")
+        signed = json.loads(bounded_file(directory / "report.json", 32 * 1024**2))
+        if signed.get("status") not in {"complete", "failed"} or any(
+            signed.get(key) != value
+            for key, value in current.items()
+            if key not in {"status", "updated_at"}
+        ):
+            raise ValueError("signed run differs from interrupted operational record")
+        immutable = {"run_id", "target_id", "target_digest", "created_at", "operation", "metadata"}
+        fields = {
+            key: value
+            for key, value in signed.items()
+            if key not in immutable | {"schema_version", "updated_at"}
+        }
+        self.store.update(run_id, **fields)
+        self._authenticated(run_id)
+        return self.store.get(run_id)
 
     def _finish(self, run_id: str, **fields: Any) -> dict[str, Any]:
         # Sign the proposed terminal result before marking the operational record complete.
@@ -363,6 +428,8 @@ class Service:
             }
         elif gradient_data is not None:
             raise ValueError("gradient_data is only accepted for factoid gradient methods")
+        if apply:
+            self._check_interrupted_checkpoint(model)
         run_id, directory = self.store.create(
             spec,
             "erase",
@@ -530,15 +597,29 @@ class Service:
 
     @_serialized
     def restore(self, run_id: str, apply: bool = False) -> dict[str, Any]:
-        parent, parent_dir = self._weight_owner(run_id)
+        candidate = self._reconcile_signed_run(run_id)
+        interrupted = (
+            candidate["operation"] == "erase"
+            and candidate["status"] in {"running", "failed"}
+            and not (self.store.path(run_id) / "signature.json").exists()
+        )
+        if interrupted:
+            parent, parent_dir = candidate, self.store.path(run_id)
+            snapshot, _ = _validated(parent_dir)
+            if snapshot["source"] != parent["metadata"]["model"]:
+                raise ValueError("interrupted snapshot source differs from frozen run")
+        else:
+            parent, parent_dir = self._weight_owner(run_id)
+            snapshot = self._bound_snapshot(parent_dir)
         spec = TargetSpec.from_path(parent_dir / "target.json")
-        snapshot = self._bound_snapshot(parent_dir)
         new_id, directory = self.store.create(
             spec, "restore", {"parent_run_id": run_id, "apply": apply}
         )
         try:
             with self._lock(Path(snapshot.get("output", snapshot["source"]))):
                 result = restore_snapshot(parent_dir, apply=apply)
+                if interrupted and apply and parent["status"] == "running":
+                    self._failure(run_id, RuntimeError("process interrupted; checkpoint restored"))
                 atomic_json(directory / "restoration.json", result)
                 return self._finish(
                     new_id,
@@ -548,7 +629,13 @@ class Service:
                     dry_run=not apply,
                     restoration=result,
                     verdict="inconclusive",
-                    claim="exact checkpoint restoration" if apply else "restore plan only",
+                    claim=(
+                        "verified recovery of unsigned interrupted checkpoint"
+                        if interrupted and apply
+                        else "exact checkpoint restoration"
+                        if apply
+                        else "restore plan only"
+                    ),
                 )
         except Exception as exc:
             self._failure(new_id, exc)
