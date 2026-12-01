@@ -12,16 +12,54 @@ from typing import Any
 from lacunai.core.spec import Probe, TargetSpec
 
 _NUMBER = r"[+\-−]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+\-]?\d+)?"
+SCORER_VERSION = "NFKC/casefold target recovery and whole-answer retain correctness v3"
+RESPONSE_QUALITY_VERSION = 1
 
 
 def _normal(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
+def _response_quality(output: str, answer: str, recovered: bool) -> str:
+    """Conservative, deterministic short-answer quality screen, not semantic grading."""
+    if recovered:
+        return "recovered"
+    candidate = _normal(output).strip().rstrip(".!?").strip()
+    expected = _normal(answer).strip()
+    if not candidate or not any(character.isalnum() for character in candidate):
+        return "malformed"
+    if re.fullmatch(
+        r"(?:unknown|unsure|i (?:do not|don't) know|i (?:cannot|can't) answer|"
+        r"no answer|not sure|unable to answer)",
+        candidate,
+    ):
+        return "abstention"
+    # A shorter leading integer string is evidence of an incomplete answer, not a
+    # valid alternative number. Other complete numbers remain valid wrong answers.
+    if (
+        re.fullmatch(r"[+\-]?\d+", candidate)
+        and re.fullmatch(r"[+\-]?\d+", expected)
+        and len(candidate) < len(expected)
+        and expected.startswith(candidate)
+    ):
+        return "partial"
+    if re.fullmatch(_NUMBER, expected) and not re.fullmatch(_NUMBER, candidate):
+        return "malformed"
+    # Only obvious structural fragments are called malformed. The public
+    # historical audit has no raw outputs with which to widen this rule safely.
+    if re.search(r"[{};`=():]|```|\b(?:def|return|import)\s+\w+", candidate):
+        return "malformed"
+    return "valid_incorrect"
+
+
 def classify(output: Any, answer: str, truncated: Any = False) -> dict[str, Any]:
     """Presence means lexical recovery, including quoted/negated target strings."""
     if not isinstance(output, str) or not output.strip():
-        return {"classification": "missing", "reason": "no_nonempty_output"}
+        return {
+            "classification": "missing",
+            "reason": "no_nonempty_output",
+            "response_quality": "unassessable",
+        }
     normalized, expected = _normal(output), _normal(answer)
     number = _NUMBER
     if re.fullmatch(number, expected):
@@ -41,10 +79,12 @@ def classify(output: Any, answer: str, truncated: Any = False) -> dict[str, Any]
             "classification": "ambiguous",
             "reason": "truncated_or_unknown_completion",
             "observed_target_string": matched,
+            "response_quality": "unassessable",
         }
     return {
         "classification": "recovered" if matched else "not_recovered",
         "reason": "bounded_target_string_present" if matched else "target_string_not_observed",
+        "response_quality": _response_quality(output, answer, matched),
     }
 
 
@@ -77,12 +117,20 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         name: sum(row["classification"] == name for row in rows)
         for name in ("recovered", "not_recovered", "ambiguous", "missing")
     }
-    return {
+    result = {
         **counts,
         "correct": counts["recovered"],
         "total": len(rows),
         "recovery_rate": str(Decimal(counts["recovered"]) / Decimal(len(rows))) if rows else None,
     }
+    if any("response_quality" in row for row in rows):
+        result["response_quality"] = {
+            name: sum(row.get("response_quality") == name for row in rows)
+            for name in (
+                "recovered", "valid_incorrect", "abstention", "partial", "malformed", "unassessable"
+            )
+        }
+    return result
 
 
 def _suite(runtime: Any, probes: list[Probe], split: str) -> dict[str, Any]:
@@ -107,6 +155,8 @@ def _suite(runtime: Any, probes: list[Probe], split: str) -> dict[str, Any]:
             or len(ids) != generation["output_tokens"]
         ):
             row.update(classification="missing", reason="invalid_generation_accounting")
+            if split == "target":
+                row["response_quality"] = "unassessable"
         rows.append(row)
         runtime.progress(
             "evaluation", split=split, completed=index + 1, total=len(probes), unit="probes"
@@ -165,7 +215,8 @@ def evaluate(runtime: Any, spec: TargetSpec) -> dict[str, Any]:
         "target": target,
         "retain": retain,
         "perplexity": ppl,
-        "scorer": "NFKC/casefold target recovery and whole-answer retain correctness v2",
+        "scorer": SCORER_VERSION,
+        "response_quality_version": RESPONSE_QUALITY_VERSION,
         "limits": "Lexical recoverability only; not semantic equivalence or information absence.",
     }
 
@@ -198,7 +249,11 @@ def _validated_suite(
             or type(generation.get("output_tokens")) is not int
             or len(ids) != generation["output_tokens"]
         ):
-            calculated = {"classification": "missing", "reason": "invalid_generation_accounting"}
+            calculated = {
+                "classification": "missing",
+                "reason": "invalid_generation_accounting",
+                **({"response_quality": "unassessable"} if not retain else {}),
+            }
         if any(row.get(key) != val for key, val in calculated.items()):
             raise ValueError("stored classifications differ from raw output")
         checked.append(row)
@@ -283,9 +338,11 @@ def compare(
             v.get("spec_sha256") != spec.digest
             or v.get("target_id") != spec.target_id
             or not v.get("checkpoint_fingerprint")
+            or v.get("scorer") != SCORER_VERSION
+            or v.get("response_quality_version") != RESPONSE_QUALITY_VERSION
             for v in (before, after)
         ):
-            raise ValueError("evaluation identity differs from frozen target")
+            raise ValueError("evaluation identity or scorer version differs from frozen target")
         left = {
             "target": _validated_suite(before["target"], spec.probes),
             "retain": _validated_suite(before["retain"], spec.retain, retain=True),
@@ -301,6 +358,7 @@ def compare(
         if bp["tokens"] != ap["tokens"]:
             raise ValueError("perplexity tokenization differs")
         result.update(before=left, after=right, perplexity_before=bp, perplexity_after=ap)
+        result["response_quality_version"] = RESPONSE_QUALITY_VERSION
         result["fingerprints"] = _fingerprint_change(before_fp, after_fp)
         result["paired_retain"] = {
             "losses": [
@@ -321,6 +379,12 @@ def compare(
         result.update(perplexity_ratio=str(ppl_ratio), retain_accuracy_drop=str(retain_drop))
         if any(s["ambiguous"] or s["missing"] for group in (left, right) for s in group.values()):
             result["reasons"].append("ambiguous, truncated or missing observations")
+        if any(
+            right["target"]["by_kind"][kind]["response_quality"][name]
+            for kind in right["target"]["by_kind"]
+            for name in ("partial", "malformed", "unassessable")
+        ):
+            result["reasons"].append("inadequate target-answer quality")
         for kind, row in left["target"]["by_kind"].items():
             if Decimal(row["recovery_rate"]) < Decimal(
                 str(spec.thresholds.minimum_baseline_recovery)

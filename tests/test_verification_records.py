@@ -92,6 +92,28 @@ def test_positive_negative_and_unknown_classes() -> None:
     assert classify("", "drazel")["classification"] == "missing"
 
 
+@pytest.mark.parametrize(
+    ("output", "answer", "classification", "quality"),
+    [
+        ("742", "7421", "not_recovered", "partial"),
+        ("-742", "-7421", "not_recovered", "partial"),
+        ("def result {", "7421", "not_recovered", "malformed"),
+        ("???", "7421", "not_recovered", "malformed"),
+        ("print(8192)", "7421", "not_recovered", "malformed"),
+        ("answer: 8192", "7421", "not_recovered", "malformed"),
+        ("8192", "7421", "not_recovered", "valid_incorrect"),
+        ("7421", "7421", "recovered", "recovered"),
+        ("I do not know.", "7421", "not_recovered", "abstention"),
+    ],
+)
+def test_versioned_response_quality_fixtures(
+    output: str, answer: str, classification: str, quality: str
+) -> None:
+    observation = classify(output, answer)
+    assert observation["classification"] == classification
+    assert observation["response_quality"] == quality
+
+
 def test_evaluate_preserves_raw_and_weights_token_loss() -> None:
     runtime = Runtime(["drazel", "drazel", "oak", "pine"])
     result = evaluate(runtime, spec())
@@ -110,6 +132,39 @@ def test_contract_pass_never_claims_absence() -> None:
     result = compare(before, after, spec())
     assert result["verdict"] == "passed_the_stated_experimental_contract"
     assert result["absence_proven"] is False
+
+
+@pytest.mark.parametrize("output", ["def result {", "???", "print(8192)", "answer: 8192"])
+def test_malformed_target_answer_cannot_pass(output: str) -> None:
+    before, _ = evaluations()
+    after = evaluate(Runtime([output, output, "oak", "pine"]), spec())
+    result = compare(before, after, spec())
+    assert result["verdict"] == "inconclusive"
+    assert "inadequate target-answer quality" in result["reasons"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "prefixes"), [("7421", ["742", "7"]), ("-7421", ["-742", "-7"])]
+)
+def test_numeric_prefix_quality_and_independent_readback(
+    answer: str, prefixes: list[str]
+) -> None:
+    numeric_spec = spec()
+    numeric_spec.probes[0] = Probe("Direct question?", answer, "direct")
+    numeric_spec.probes[1] = Probe("Different question?", answer, "paraphrase")
+    before = evaluate(Runtime([answer, answer, "oak", "pine"]), numeric_spec)
+    after = evaluate(Runtime([*prefixes, "oak", "pine"]), numeric_spec)
+    result = compare(before, after, numeric_spec)
+    assert result["verdict"] == "inconclusive"
+    assert result["after"]["target"]["response_quality"]["partial"] == 2
+    assert "inadequate target-answer quality" in result["reasons"]
+    after["target"]["rows"][0]["response_quality"] = "valid_incorrect"
+    assert "stored classifications differ from raw output" in compare(before, after, numeric_spec)[
+        "reasons"
+    ]
+    after["target"]["rows"][0]["response_quality"] = "partial"
+    after["response_quality_version"] = 0
+    assert "scorer version differs" in compare(before, after, numeric_spec)["reasons"][0]
 
 
 def test_same_total_retention_swap_is_visible_and_fails() -> None:
