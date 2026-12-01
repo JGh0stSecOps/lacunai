@@ -220,7 +220,66 @@ def test_proposal_actual_cap_seam(monkeypatch, runtime_cap, expected):
     result = helper.propose(runtime, name, FORGET, RETAIN, mode="npo-kl", steps=1)
     assert seen and set(seen) == {expected}
     assert result["settings"]["inference_prompt_cap"] == runtime_cap
-    assert result["settings"]["trainingsequence_tokens"] == expected
+    assert result["diagnostic_schema_version"] == helper.DIAGNOSTIC_SCHEMA_VERSION
+    assert result["settings"]["sequence_tokens"] == expected
+    assert "trainingsequence_tokens" not in result["settings"]
+
+
+def test_diagnostic_schema_reads_historical_signed_settings():
+    historical = {"settings": {"trainingsequence_tokens": 128}}
+    versioned_historical = {
+        "diagnostic_schema_version": 1,
+        "settings": {"trainingsequence_tokens": 64},
+    }
+    current = {
+        "diagnostic_schema_version": helper.DIAGNOSTIC_SCHEMA_VERSION,
+        "settings": {"sequence_tokens": 96},
+    }
+    assert helper.diagnostic_sequence_tokens(historical) == 128
+    assert helper.diagnostic_sequence_tokens(versioned_historical) == 64
+    assert helper.diagnostic_sequence_tokens(current) == 96
+    with pytest.raises(ValueError, match="unsupported"):
+        helper.diagnostic_sequence_tokens({"diagnostic_schema_version": 3, "settings": {}})
+
+
+def test_adapter_scope_contract_preserves_existing_backup():
+    pytest.importorskip("neurailyzer")
+    from neurailyzer.snapshots import SnapshotStore
+
+    from lacunai.adapters.neurailyzer import preflight, wipe_state
+
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        state = root / "state"
+        state.mkdir()
+        forgotten = state / "synthetic.txt"
+        forgotten.write_text("synthetic fact")
+        kept = state / "kept.txt"
+        kept.write_text("retained")
+        config = root / "state.toml"
+        config.write_text(
+            f'[targets.session]\npaths = ["{state}"]\n[keep]\npaths = ["{kept}"]\n'
+            f'[snapshots]\ndir = "{root / "snapshots"}"\n'
+        )
+        plan = preflight(config, ["session"], [])
+        assert plan["dry_run"] and plan["scopes"] == ["session"]
+        assert plan["statuses"][0]["configured"]
+        assert plan["statuses"][0]["available"]
+        assert plan["statuses"][0]["file_count"] >= 0
+        assert plan["statuses"][0]["kept_count"] == 1
+        with pytest.raises(ValueError, match="only explicit"):
+            preflight(config, ["provider"], [])
+
+        store = SnapshotStore(root / "snapshots")
+        original = store.take({"session": (state,)}, "before LacunAI wipe")
+        result = wipe_state(config, ["session"], [], apply=True)
+        assert result["performed"] and result["snapshot_id"]
+        assert {snapshot.id for snapshot in store.list()} == {original.id, result["snapshot_id"]}
+        assert not forgotten.exists() and kept.read_text() == "retained"
+        assert result["verified"] == {"session": True}
 
 
 def test_repair_step_and_data_contract():

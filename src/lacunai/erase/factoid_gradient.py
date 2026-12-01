@@ -30,6 +30,24 @@ UNDIAL_MODES = ("undial-kl", "undial-kl-repair")
 REPAIR_MODES = ("npo-kl-repair", "grad-diff-kl-repair", "undial-kl-repair", "grad-diff-kl-repair2")
 MAX_STEPS = 128
 MAX_RELATIVE = 0.25
+DIAGNOSTIC_SCHEMA_VERSION = 2
+
+
+def diagnostic_sequence_tokens(diagnostic: dict[str, Any]) -> int:
+    """Read current diagnostic settings and schema-1 signed records."""
+    version = diagnostic.get("diagnostic_schema_version", 1)
+    settings = diagnostic.get("settings")
+    if type(version) is not int or not isinstance(settings, dict):
+        raise ValueError("invalid factoid diagnostic schema")
+    if version == 1:
+        value = settings.get("sequence_tokens", settings.get("trainingsequence_tokens"))
+    elif version == DIAGNOSTIC_SCHEMA_VERSION:
+        value = settings.get("sequence_tokens")
+    else:
+        raise ValueError("unsupported factoid diagnostic schema")
+    if type(value) is not int or value < 1:
+        raise ValueError("invalid factoid diagnostic sequence token count")
+    return value
 
 
 def validate_inputs(mode: str, steps: int, forget: Any, retain_development: Any) -> None:
@@ -341,6 +359,7 @@ def _propose(
                 ),
             }
         result = {
+            "diagnostic_schema_version": DIAGNOSTIC_SCHEMA_VERSION,
             "replacements": {name: proposal},
             "trace": trace,
             "mode": mode,
@@ -360,7 +379,6 @@ def _propose(
                 "retain_nll": 0.25,
                 "max_relative": MAX_RELATIVE,
                 "sequence_tokens": cap,
-                "trainingsequence_tokens": cap,
                 "inference_prompt_cap": inference_prompt_cap,
             },
         }
