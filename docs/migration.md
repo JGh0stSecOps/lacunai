@@ -16,7 +16,9 @@ neurailyzer @ git+https://github.com/JGh0stSecOps/neurailyzer.git@7e1a92f8fda837
 
 This stable development revision provides the guarded state API; it predates the companion deprecation shim. Installation contacts GitHub and the configured Python package index for dependencies. No model or user state is uploaded by installation. The `[model]` extra uses the same pinned tensor dependencies as `[experimental]`; `[mcp]` selects MCP SDK major version 2. Base installation includes cryptography for signed reports and does not install Torch or NeurAIlyzer.
 
-An explicit state config is required before `forget` can wipe state. Only local session and sandbox stores are accepted, mandatory snapshots and keep lists are preserved, and active stores or snapshot-pruning conditions are refused. State scope is the entire selected store, not a semantic subset. Originals and backups continue to contain the original information.
+An explicit state config is required before `forget` can wipe state. Only local session and sandbox stores are accepted, mandatory snapshots and keep lists are preserved, and active stores or snapshot-pruning conditions are refused. LacunAI is pinned to NeurAIlyzer revision `7e1a92f8fda837968c32f63b217754a3aa16eb70`; that revision's `SnapshotStore.prune(retention)` treats `retention=0` as a no-pruning request. The adapter checks the existing snapshot inventory against configured retention before requesting the wipe snapshot, and verifies every requested scope afterward. State scope is the entire selected store, not a semantic subset. Originals and backups continue to contain the original information.
+
+Factoid-gradient diagnostics now write diagnostic schema version 2 and the canonical `settings.sequence_tokens` key. The diagnostic reader accepts unversioned/schema-1 records, including the historical `trainingsequence_tokens` spelling, so existing signed records remain readable. Previously signed research artifacts are retained unchanged.
 
 Use `--state-config` with `--state-scope session` or `--state-scope sandbox`.
 An applied state wipe follows successful weight verification. Without a state

@@ -96,7 +96,8 @@ def wipe_state(
         file=sys.stderr,
         flush=True,
     )
-    # prune(0) is an upstream no-op: concurrent new snapshots cannot trigger deletion.
+    # At the pinned NeurAIlyzer revision, SnapshotStore.prune(retention=0) is a no-op.
+    # This explicit API setting prevents a concurrent snapshot from pruning backups.
     stopped = Event()
     started = time.monotonic()
 
