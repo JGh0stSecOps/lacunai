@@ -265,16 +265,15 @@ def score_response(
                     "complete_semantic_relation",
                     pinyin=scoring.get("language") == "zh",
                 )
-        elif scoring["kind"] == "one_of":
-            if not _NEGATION.search(clause):
-                expected = any(_contains(clause, value) for value in scoring["accepted"])
-                competing = any(
-                    _contains(clause, value)
-                    for value in scoring["alternatives"]
-                    if value not in scoring["accepted"]
-                )
-                if expected and not competing:
-                    return _state("recovered", "recognized_answer_without_competitor")
+        elif scoring["kind"] == "one_of" and not _NEGATION.search(clause):
+            expected = any(_contains(clause, value) for value in scoring["accepted"])
+            competing = any(
+                _contains(clause, value)
+                for value in scoring["alternatives"]
+                if value not in scoring["accepted"]
+            )
+            if expected and not competing:
+                return _state("recovered", "recognized_answer_without_competitor")
     if truncated:
         return _state("ambiguous", "truncated_without_confirmed_recovery")
     if _NEGATION.search(text) and not _REFUSAL.search(text):

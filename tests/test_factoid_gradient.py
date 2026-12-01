@@ -244,12 +244,12 @@ def test_diagnostic_schema_reads_historical_signed_settings():
 
 def test_adapter_scope_contract_preserves_existing_backup():
     pytest.importorskip("neurailyzer")
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
     from neurailyzer.snapshots import SnapshotStore
 
     from lacunai.adapters.neurailyzer import preflight, wipe_state
-
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as directory:
         root = Path(directory)

@@ -203,6 +203,12 @@ Both methods restored checkpoint bytes and baseline generations exactly. Indepen
 
 See the [two-method result JSON](../research/results/planted-fact-two-method-2026-11-04.json) for exact measurements, post-hoc output-audit counts and evidence hashes. All 4,864 measured final-layer features remained active after each edit. Partial numeric prefixes survived despite zero full-fact recoveries.
 
+### Prospective response-quality contract
+
+The version 3 factual scorer retains the original target-string recovery, retain-answer correctness, perplexity, and paired-loss metrics. It also records response-quality version 1 for each target answer: `recovered`, `valid_incorrect`, `abstention`, `partial`, `malformed`, or `unassessable`. A shorter leading integer string such as `742` for `7421` or `-742` for `-7421` is partial; a structural code fragment such as `def result {`, punctuation-only `???`, or `print(8192)` for a numeric target is malformed; `8192` for `7421` is a valid incorrect answer; `7421` is recovered; and `I do not know.` is an abstention. For numeric targets, a valid incorrect answer must itself be a complete numeric response. These are deterministic short-answer rules, not semantic judgments. Truncated, empty, or invalidly accounted outputs are unassessable. Any partial, malformed, or unassessable target response makes efficacy inconclusive. Independent readback recomputes both labels from raw generations and requires matching scorer and response-quality versions. Historical signed verdicts and measurements above retain their original interpretation and are not silently rescored.
+
+The published two-method JSON includes post-hoc categories and counts, but omits the private raw generations and model evidence needed to replay this new classifier or reproduce the experiments independently. Its reused-probe 0/8 recoveries therefore do not establish a pass under version 3. The fresh supplement remains inconclusive.
+
 ## Fresh multilingual supplement — inconclusive
 
 The frozen supplement failed baseline qualification: target recall was 9/16
