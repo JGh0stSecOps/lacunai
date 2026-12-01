@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
 import shutil
 import struct
 from dataclasses import asdict, replace
@@ -172,8 +174,21 @@ def test_partial_write_is_signed_and_recoverable(
         service.erase(model, target, "ablate-neurons", apply=True)
     failed = service.store.list()[0]
     assert failed["status"] == "failed"
+    with pytest.raises(ValueError, match="requires restoration"):
+        service.erase(model, target, "ablate-neurons", apply=True)
+    assert len(service.store.list()) == 1
+    receipt = json.loads((service.store.path(failed["run_id"]) / "snapshot.json").read_text())
+    edited_file = Path(receipt["output"]) / "model.safetensors"
+    edited_bytes = edited_file.read_bytes()
+    edited_file.write_bytes(edited_bytes[:-1] + b"\xff")
+    with pytest.raises(checkpoints.SnapshotError, match="checkpoint differs"):
+        service.erase(model, target, "ablate-neurons", apply=True)
+    assert len(service.store.list()) == 1
+    edited_file.write_bytes(edited_bytes)
     restored = service.restore(failed["run_id"], apply=True)
     assert (Path(restored["restoration"]["output"]) / "model.safetensors").read_bytes() == original
+    monkeypatch.setattr(module, "write_edited_checkpoint", writer)
+    assert service.erase(model, target, "ablate-neurons", apply=True)["status"] == "complete"
 
 
 def test_signing_failure_is_failed_and_original_error_preserved(
@@ -201,6 +216,129 @@ def test_workspace_lock_rejects_other_service(tmp_path: Path) -> None:
     with service._operation(), pytest.raises(ValueError, match="locked"):
         other.runs()
     assert other.runs()["runs"] == []
+
+
+@pytest.mark.parametrize("kind", ["workspace", "checkpoint"])
+def test_lock_released_after_process_death(tmp_path: Path, kind: str) -> None:
+    workspace = tmp_path / "workspace"
+    model = tmp_path / "model"
+    receiver, sender = multiprocessing.Pipe(duplex=False)
+
+    def die_with_lock() -> None:
+        service = Service(workspace)
+        lock = service._operation() if kind == "workspace" else service._lock(model)
+        with lock:
+            sender.send(True)
+            sender.close()
+            os._exit(137)
+
+    child = multiprocessing.get_context("fork").Process(target=die_with_lock)
+    child.start()
+    sender.close()
+    assert receiver.poll(5) and receiver.recv()
+    child.join(5)
+    assert child.exitcode == 137
+    locks = list((workspace / "locks").iterdir())
+    assert len(locks) == 1
+    if kind == "workspace":
+        assert Service(workspace).runs()["runs"] == []
+    else:
+        with Service(workspace)._lock(model):
+            pass
+    assert locks[0].exists()
+
+
+def test_unsigned_crash_during_edit_can_be_restored(
+    lifecycle: tuple[Service, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, model, target = lifecycle
+    original = (model / "model.safetensors").read_bytes()
+    writer = module.write_edited_checkpoint
+
+    def die_after_write(*args: object, **kwargs: object) -> dict:
+        writer(*args, **kwargs)
+        os._exit(137)
+
+    monkeypatch.setattr(module, "write_edited_checkpoint", die_after_write)
+    child = multiprocessing.get_context("fork").Process(
+        target=service.erase, args=(model, target, "ablate-neurons"), kwargs={"apply": True}
+    )
+    child.start()
+    child.join(10)
+    assert child.exitcode == 137
+    run = service.store.list()[0]
+    assert run["status"] == "running"
+    with pytest.raises(ValueError, match="requires restoration"):
+        service.erase(model, target, "ablate-neurons", apply=True)
+    recovered = service.restore(run["run_id"], apply=True)
+    assert recovered["claim"] == "verified recovery of unsigned interrupted checkpoint"
+    assert (Path(recovered["restoration"]["output"]) / "model.safetensors").read_bytes() == original
+    assert service.store.get(run["run_id"])["status"] == "failed"
+
+
+def test_crash_before_after_image_allows_verified_source_edit(
+    lifecycle: tuple[Service, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, model, target = lifecycle
+    record = checkpoints._record
+
+    def die_after_writing_receipt(run_dir: Path, value: dict) -> None:
+        record(run_dir, value)
+        if value["status"] == "writing" and "after_files" not in value:
+            os._exit(137)
+
+    monkeypatch.setattr(checkpoints, "_record", die_after_writing_receipt)
+    child = multiprocessing.get_context("fork").Process(
+        target=service.erase, args=(model, target, "ablate-neurons"), kwargs={"apply": True}
+    )
+    child.start()
+    child.join(10)
+    assert child.exitcode == 137
+    monkeypatch.setattr(checkpoints, "_record", record)
+    assert service.erase(model, target, "ablate-neurons", apply=True)["status"] == "complete"
+
+
+@pytest.mark.parametrize("window", ["signed_complete", "failed_before_sign"])
+def test_restore_reconciles_terminal_record_crash_windows(
+    lifecycle: tuple[Service, Path, Path], monkeypatch: pytest.MonkeyPatch, window: str
+) -> None:
+    service, model, target = lifecycle
+    original = (model / "model.safetensors").read_bytes()
+    signer = module.write_signed_report
+    writer = module.write_edited_checkpoint
+
+    def crash_at_signer(*args: object) -> dict:
+        if window == "signed_complete":
+            signer(*args)
+        os._exit(137)
+
+    def fail_after_write(*args: object, **kwargs: object) -> dict:
+        writer(*args, **kwargs)
+        raise OSError("fixture failure after edited journal")
+
+    monkeypatch.setattr(module, "write_signed_report", crash_at_signer)
+    if window == "failed_before_sign":
+        monkeypatch.setattr(module, "write_edited_checkpoint", fail_after_write)
+    child = multiprocessing.get_context("fork").Process(
+        target=service.erase, args=(model, target, "ablate-neurons"), kwargs={"apply": True}
+    )
+    child.start()
+    child.join(10)
+    assert child.exitcode == 137
+    monkeypatch.setattr(module, "write_signed_report", signer)
+    run = service.store.list()[0]
+    report = service.store.path(run["run_id"]) / "report.json"
+    assert report.exists() is (window == "signed_complete")
+    recovered = service.restore(run["run_id"], apply=True)
+    expected = "complete" if window == "signed_complete" else "failed"
+    assert service.store.get(run["run_id"])["status"] == expected
+    if window == "signed_complete":
+        verify_report(
+            service.store.path(run["run_id"]), service.workspace / "signing" / "public.key"
+        )
+    else:
+        assert recovered["claim"] == "verified recovery of unsigned interrupted checkpoint"
+    assert (Path(recovered["restoration"]["output"]) / "model.safetensors").read_bytes() == original
 
 
 @pytest.mark.parametrize("phase", ["before_snapshot", "snapshot_receipt"])
