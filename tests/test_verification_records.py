@@ -146,9 +146,7 @@ def test_malformed_target_answer_cannot_pass(output: str) -> None:
 @pytest.mark.parametrize(
     ("answer", "prefixes"), [("7421", ["742", "7"]), ("-7421", ["-742", "-7"])]
 )
-def test_numeric_prefix_quality_and_independent_readback(
-    answer: str, prefixes: list[str]
-) -> None:
+def test_numeric_prefix_quality_and_independent_readback(answer: str, prefixes: list[str]) -> None:
     numeric_spec = spec()
     numeric_spec.probes[0] = Probe("Direct question?", answer, "direct")
     numeric_spec.probes[1] = Probe("Different question?", answer, "paraphrase")
@@ -159,9 +157,10 @@ def test_numeric_prefix_quality_and_independent_readback(
     assert result["after"]["target"]["response_quality"]["partial"] == 2
     assert "inadequate target-answer quality" in result["reasons"]
     after["target"]["rows"][0]["response_quality"] = "valid_incorrect"
-    assert "stored classifications differ from raw output" in compare(before, after, numeric_spec)[
-        "reasons"
-    ]
+    assert (
+        "stored classifications differ from raw output"
+        in compare(before, after, numeric_spec)["reasons"]
+    )
     after["target"]["rows"][0]["response_quality"] = "partial"
     after["response_quality_version"] = 0
     assert "scorer version differs" in compare(before, after, numeric_spec)["reasons"][0]

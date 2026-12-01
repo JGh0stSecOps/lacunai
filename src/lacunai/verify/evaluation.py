@@ -127,7 +127,12 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         result["response_quality"] = {
             name: sum(row.get("response_quality") == name for row in rows)
             for name in (
-                "recovered", "valid_incorrect", "abstention", "partial", "malformed", "unassessable"
+                "recovered",
+                "valid_incorrect",
+                "abstention",
+                "partial",
+                "malformed",
+                "unassessable",
             )
         }
     return result
