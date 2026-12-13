@@ -28,6 +28,7 @@ def repair(
     on_step: Callable[[list[dict[str, Any]]], Any] | None = None,
     bound_tolerance: float = 1e-9,
     phase: str = "benign_relearning",
+    retain_indices: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     runtime.progress(phase, state="active", completed=0, total=STEPS, unit="steps")
     try:
@@ -40,6 +41,7 @@ def repair(
             on_step=on_step,
             bound_tolerance=bound_tolerance,
             phase=phase,
+            retain_indices=retain_indices,
         )
     except BaseException as exc:
         runtime.progress(phase, state="failed", error=f"{type(exc).__name__}: {exc}")
@@ -58,6 +60,7 @@ def _repair(
     on_step: Callable[[list[dict[str, Any]]], Any] | None = None,
     bound_tolerance: float = 1e-9,
     phase: str = "benign_relearning",
+    retain_indices: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     torch = import_module("torch")
     parameters = dict(runtime.model.named_parameters())
@@ -72,6 +75,13 @@ def _repair(
     for row in retain_development:
         if any(not isinstance(row.get(k), str) or not row[k].strip() for k in ("prompt", "answer")):
             raise ValueError("invalid retain-repair development row")
+    if retain_indices is None:
+        retain_indices = [step % len(retain_development) for step in range(STEPS)]
+    if len(retain_indices) != STEPS or any(
+        type(index) is not int or index < 0 or index >= len(retain_development)
+        for index in retain_indices
+    ):
+        raise ValueError("invalid retain-repair example selection")
     if any(p.grad is not None for p in parameters.values()):
         raise ValueError("retain repair refuses preexisting gradients")
     if any(p.dtype != torch.float32 or p.device.type != "cpu" for p in parameters.values()):
@@ -98,10 +108,10 @@ def _repair(
         for n, p in parameters.items():
             p.requires_grad_(n in names)
         optimizer = torch.optim.SGD([parameters[n] for n in names], lr=0.05)
-        for step in range(STEPS):
+        for step, index in enumerate(retain_indices):
             if check is not None:
                 check()
-            item = retain_development[step % len(retain_development)]
+            item = retain_development[index]
             with active_phase(phase):
                 optimizer.zero_grad(set_to_none=True)
                 loss = runtime.loss(item["prompt"], item["answer"])
@@ -123,7 +133,9 @@ def _repair(
                     )
                     if not math.isfinite(relative) or relative > 0.25 + bound_tolerance:
                         raise ValueError("benign relearning exceeds relative-norm bound")
-                trace.append({"step": step + 1, "loss": float(loss.detach())})
+                trace.append(
+                    {"step": step + 1, "retain_index": index, "loss": float(loss.detach())}
+                )
                 if on_step is not None:
                     on_step(trace)
             runtime.progress(phase, completed=step + 1, total=STEPS, unit="steps")

@@ -251,7 +251,10 @@ def _propose(
             runtime.progress("factoid_gradient", completed=step + 1, total=steps, unit="steps")
         repair_metadata: dict[str, Any] = {}
         if mode in REPAIR_MODES:
+            from lacunai.erase.retain_repair import STEPS as REPAIR_STEPS
             from lacunai.erase.retain_repair import repair
+
+            repair_indices = list(range(REPAIR_STEPS))
 
             pre_round_hash = tensors.tensor_hash(parameter)
             with torch.no_grad():
@@ -266,14 +269,15 @@ def _propose(
                 check=runtime.check,
                 bound_tolerance=0,
                 phase="retain_repair",
+                retain_indices=repair_indices,
             )
             after_repair_hash = tensors.tensor_hash(parameter)
             proposal = round_to_storage({name: parameter.detach()}, runtime.storage_dtypes)[name]
             _relative(proposal, original)
             repair_metadata = {
                 "unlearning_steps": steps,
-                "repair_steps": 8,
-                "total_steps": steps + 8,
+                "repair_steps": REPAIR_STEPS,
+                "total_steps": steps + REPAIR_STEPS,
                 "repair_trace": repair_trace,
                 "pre_repair_unrounded_hash": pre_round_hash,
                 "pre_repair_rounded_hash": before_repair_hash,
@@ -283,9 +287,9 @@ def _propose(
                     "optimizer": "SGD",
                     "learning_rate": 0.05,
                     "clip": 1.0,
-                    "steps": 8,
+                    "steps": REPAIR_STEPS,
                     "sequence_tokens": inference_prompt_cap,
-                    "retain_indices": list(range(8)),
+                    "retain_indices": repair_indices,
                     "bound_reference": "original learned checkpoint",
                 },
             }
@@ -309,13 +313,14 @@ def _propose(
                 check=runtime.check,
                 bound_tolerance=0,
                 phase="retain_repair_round_2",
+                retain_indices=repair_indices,
             )
             after_repair_hash = tensors.tensor_hash(parameter)
             proposal = round_to_storage({name: parameter.detach()}, runtime.storage_dtypes)[name]
             _relative(proposal, original)
             second_round = {
                 "round": 2,
-                "repair_steps": 8,
+                "repair_steps": REPAIR_STEPS,
                 "repair_trace": second_trace,
                 "pre_repair_unrounded_hash": pre_round_hash,
                 "pre_repair_rounded_hash": before_repair_hash,
@@ -324,8 +329,8 @@ def _propose(
                 "repair_settings": dict(repair_metadata["repair_settings"]),
             }
             repair_metadata.update(
-                repair_steps=16,
-                total_steps=steps + 16,
+                repair_steps=2 * REPAIR_STEPS,
+                total_steps=steps + 2 * REPAIR_STEPS,
                 repair_rounds=[first_round, second_round],
                 repair_trace=repair_metadata["repair_trace"] + second_trace,
                 post_repair_unrounded_hash=after_repair_hash,
@@ -333,9 +338,10 @@ def _propose(
             )
             repair_metadata["repair_settings"] = {
                 **repair_metadata["repair_settings"],
-                "steps": 16,
+                "steps": 2 * REPAIR_STEPS,
+                "retain_indices": repair_indices + repair_indices,
                 "rounds": 2,
-                "steps_per_round": 8,
+                "steps_per_round": REPAIR_STEPS,
                 "round_between_rounds": True,
             }
         if any(
@@ -362,6 +368,16 @@ def _propose(
             "diagnostic_schema_version": DIAGNOSTIC_SCHEMA_VERSION,
             "replacements": {name: proposal},
             "trace": trace,
+            "retain_bank_size": len(retain_development),
+            "base_retain_indices": [entry["retain_index"] for entry in trace],
+            "retain_coverage_indices": sorted(
+                {entry["retain_index"] for entry in trace}
+                | {
+                    entry["retain_index"]
+                    for entry in repair_metadata.get("repair_trace", [])
+                    if "retain_index" in entry
+                }
+            ),
             "mode": mode,
             "completed": steps,
             **repair_metadata,

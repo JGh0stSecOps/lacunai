@@ -365,7 +365,19 @@ def test_double_repair_roundtrip_and_source_restoration(monkeypatch):
     assert torch.equal(starts[1], ends[0].to(torch.bfloat16).float())
     assert torch.equal(result["replacements"][name], ends[1].to(torch.bfloat16).float())
     assert result["repair_steps"] == 16 and result["total_steps"] == 17
+    assert result["retain_bank_size"] == 32
+    assert result["base_retain_indices"] == [0]
+    assert result["retain_coverage_indices"] == list(range(8))
+    assert result["repair_settings"]["retain_indices"] == list(range(8)) * 2
     rounds = result["repair_rounds"]
+    assert [round_["repair_settings"]["retain_indices"] for round_ in rounds] == [
+        list(range(8)),
+        list(range(8)),
+    ]
+    assert [[entry["retain_index"] for entry in round_["repair_trace"]] for round_ in rounds] == [
+        list(range(8)),
+        list(range(8)),
+    ]
     assert rounds[0]["post_repair_rounded_hash"] == rounds[1]["pre_repair_rounded_hash"]
     assert rounds[1]["post_repair_rounded_hash"] == result["proposal_hash"]
     assert len(rounds[0]["repair_trace"]) == len(rounds[1]["repair_trace"]) == 8
