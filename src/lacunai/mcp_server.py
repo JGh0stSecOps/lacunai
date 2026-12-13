@@ -30,7 +30,14 @@ def invoke(workspace: Path, operation: str, **kwargs: Any) -> dict[str, Any]:
                 seed=kwargs.pop("seed", 42),
                 torch_threads=kwargs.pop("threads", 2),
             )
-        for name in ("model", "target", "output", "state_config", "gradient_data"):
+        for name in (
+            "model",
+            "target",
+            "output",
+            "state_config",
+            "gradient_data",
+            "trusted_public_key",
+        ):
             if kwargs.get(name) is not None:
                 kwargs[name] = Path(kwargs[name]).expanduser()
         return dict(getattr(Service(workspace), operation)(**kwargs))
@@ -123,7 +130,11 @@ def build_server(workspace: Path) -> Any:
 
     @server.tool()
     def lacunai_verify(
-        run_id: str, max_seconds: int = 3600, seed: int = 42, threads: int = 2
+        run_id: str,
+        max_seconds: int = 3600,
+        seed: int = 42,
+        threads: int = 2,
+        trusted_public_key: str | None = None,
     ) -> dict[str, Any]:
         """Verify a run; max_seconds is checked between model calls, not during one call."""
         return invoke(
@@ -131,7 +142,9 @@ def build_server(workspace: Path) -> Any:
         )
 
     @server.tool()
-    def lacunai_restore(run_id: str, apply: bool = False) -> dict[str, Any]:
+    def lacunai_restore(
+        run_id: str, apply: bool = False, trusted_public_key: str | None = None
+    ) -> dict[str, Any]:
         return invoke(
             workspace, "restore", **{k: v for k, v in locals().items() if k != "workspace"}
         )

@@ -65,7 +65,7 @@ def factoid_method_constraints(method: str) -> str:
         else "1..128 updates"
     )
     return (
-        "factoid gradient methods require strength 1, relative-change bound 0.25, "
+        "factoid gradient settings require strength 1, relative-change bound 0.25, "
         f"seed 42, 2 threads, and {updates}; tensor family: {FACTOID_TENSOR_FAMILY}"
     )
 

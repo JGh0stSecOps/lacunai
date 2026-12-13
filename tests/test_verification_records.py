@@ -8,6 +8,7 @@ import pytest
 from cryptography.exceptions import InvalidSignature
 
 from lacunai.core.records import RunStore
+from lacunai.core.service import Service
 from lacunai.core.spec import MappingProbe, Probe, TargetSpec
 from lacunai.verify.evaluation import classify, compare, evaluate
 from lacunai.verify.reports import verify_report, write_signed_report
@@ -254,6 +255,92 @@ def test_signed_reports_require_trusted_key_and_keep_restore_metadata(tmp_path: 
     other.write_bytes(b"x" * 32)
     with pytest.raises(ValueError, match="trusted key"):
         verify_report(directory, other)
+
+
+def test_service_chain_uses_selected_key_for_every_report(tmp_path: Path) -> None:
+    service = Service(tmp_path / "workspace")
+    external_keys = tmp_path / "independent-keys"
+
+    def signed_run(operation: str, metadata: dict, key_dir: Path, **fields: object) -> str:
+        run_id, directory = service.store.create(spec(), operation, metadata)
+        if operation == "erase":
+            (directory / "snapshot.json").write_text(
+                json.dumps(
+                    {
+                        "snapshot_id": run_id,
+                        "source": metadata["model"],
+                        "output": str(tmp_path / "output"),
+                        "before_files": {},
+                        "status": "edited",
+                    }
+                )
+            )
+        record = {**service.store.get(run_id), "status": "complete", **fields}
+        write_signed_report(directory, record, key_dir)
+        service.store.update(run_id, status="complete", **fields)
+        return run_id
+
+    external_owner = signed_run(
+        "erase", {"model": str(tmp_path / "model")}, external_keys, dry_run=False
+    )
+    external_wrapper = signed_run(
+        "verify",
+        {"parent_run_id": external_owner},
+        external_keys,
+        parent_run_id=external_owner,
+    )
+    local_owner = signed_run(
+        "erase", {"model": str(tmp_path / "model")}, service.workspace / "signing", dry_run=False
+    )
+    local_wrapper = signed_run(
+        "verify",
+        {"parent_run_id": local_owner},
+        service.workspace / "signing",
+        parent_run_id=local_owner,
+    )
+    mixed_wrapper = signed_run(
+        "verify",
+        {"parent_run_id": local_owner},
+        external_keys,
+        parent_run_id=local_owner,
+    )
+    trusted = external_keys / "public.key"
+    assert service._weight_owner(external_wrapper, trusted)[0]["run_id"] == external_owner
+    assert service._weight_owner(local_wrapper)[0]["run_id"] == local_owner
+    for run_id, key in ((external_wrapper, None), (local_wrapper, trusted)):
+        with pytest.raises(ValueError, match="trusted key"):
+            service._weight_owner(run_id, key)
+    with pytest.raises(ValueError, match="trusted key"):
+        service._weight_owner(mixed_wrapper, trusted)
+    before = len(service.store.list())
+    with pytest.raises(ValueError, match="trusted key"):
+        service.verify(local_wrapper, trusted_public_key=trusted)
+    with pytest.raises(ValueError, match="trusted key"):
+        service.restore(local_wrapper, trusted_public_key=trusted)
+    assert len(service.store.list()) == before
+
+
+def test_restore_reconciles_only_with_selected_identity(tmp_path: Path) -> None:
+    service = Service(tmp_path / "workspace")
+    run_id, directory = service.store.create(spec(), "erase", {"model": str(tmp_path / "model")})
+    external_keys = tmp_path / "independent-keys"
+    write_signed_report(directory, {**service.store.get(run_id), "status": "failed"}, external_keys)
+    other_run, _ = service.store.create(spec(), "map", {})
+    service._finish(other_run)
+    with pytest.raises(ValueError, match="trusted key"):
+        service.restore(run_id)
+    assert service.store.get(run_id)["status"] == "running"
+    assert service._reconcile_signed_run(run_id, external_keys / "public.key")["status"] == "failed"
+
+
+def test_independent_restore_refuses_unsigned_interruption(tmp_path: Path) -> None:
+    service = Service(tmp_path / "workspace")
+    run_id, _ = service.store.create(spec(), "erase", {"model": str(tmp_path / "model")})
+    trusted = tmp_path / "public.key"
+    trusted.write_bytes(b"x" * 32)
+    with pytest.raises(ValueError, match="unsigned interrupted run"):
+        service.restore(run_id, trusted_public_key=trusted)
+    assert service.store.get(run_id)["status"] == "running"
 
 
 @pytest.mark.parametrize("artifact", ["report.md", "report.json", "raw.jsonl"])
