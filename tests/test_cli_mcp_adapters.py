@@ -4,12 +4,19 @@ import asyncio
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from typer.testing import CliRunner
 
 from lacunai.cli import app
 from lacunai.mcp_server import build_server
+from tests.test_service_lifecycle import edit
+from tests.test_service_lifecycle import lifecycle as lifecycle_fixture
+
+lifecycle = lifecycle_fixture
 
 
 @pytest.fixture
@@ -68,6 +75,15 @@ def test_cli_restore_and_verify(service):
     assert runner.invoke(app, ["restore", "run", "--apply"]).exit_code == 0
     assert service[-1][1]["apply"] is True
     assert runner.invoke(app, ["verify", "run"]).exit_code == 1
+    assert service[-1][1]["trusted_public_key"] is None
+    assert (
+        runner.invoke(app, ["restore", "run", "--trusted-public-key", "/trust/key"]).exit_code == 0
+    )
+    assert service[-1][1]["trusted_public_key"] == Path("/trust/key")
+    assert (
+        runner.invoke(app, ["verify", "run", "--trusted-public-key", "/trust/key"]).exit_code == 1
+    )
+    assert service[-1][1]["trusted_public_key"] == Path("/trust/key")
 
 
 def test_invalid_runtime_json(service):
@@ -103,8 +119,49 @@ def test_mcp_shared_service(service, tmp_path):
         assert service[-1][1]["apply"] is False
         await server.call_tool("lacunai_restore", {"run_id": "r", "apply": True})
         assert service[-1][1]["apply"] is True
+        assert service[-1][1]["trusted_public_key"] is None
+        await server.call_tool(
+            "lacunai_restore", {"run_id": "r", "trusted_public_key": "/trust/key"}
+        )
+        assert service[-1][1]["trusted_public_key"] == Path("/trust/key")
+        await server.call_tool(
+            "lacunai_verify", {"run_id": "r", "trusted_public_key": "/trust/key"}
+        )
+        assert service[-1][1]["trusted_public_key"] == Path("/trust/key")
 
     asyncio.run(check())
+
+
+def test_public_verify_and_restore_use_external_trust(lifecycle, tmp_path):
+    trusted_service, _, _ = lifecycle
+    owner = edit(lifecycle)
+    signing_dir = trusted_service.workspace / "signing"
+    trusted_key = tmp_path / "trusted-public.key"
+    trusted_key.write_bytes((signing_dir / "public.key").read_bytes())
+
+    replacement = Ed25519PrivateKey.generate()
+    (signing_dir / "private.key").write_bytes(
+        replacement.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    )
+    (signing_dir / "public.key").write_bytes(
+        replacement.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+    )
+
+    with pytest.raises(ValueError, match="trusted key"):
+        trusted_service.verify(owner["run_id"])
+    verified = trusted_service.verify(owner["run_id"], trusted_public_key=trusted_key)
+    assert verified["operation"] == "verify"
+    restored = trusted_service.restore(owner["run_id"], trusted_public_key=trusted_key)
+    assert restored["operation"] == "restore"
+    assert restored["dry_run"] is True
+    with pytest.raises(ValueError, match="trusted key"):
+        trusted_service.restore(verified["run_id"], trusted_public_key=trusted_key)
 
 
 def test_state_refuses_unknown_scope_and_missing_extra(tmp_path, monkeypatch):
