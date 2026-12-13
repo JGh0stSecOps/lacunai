@@ -40,10 +40,30 @@ def test_literal_benign_equivalence():
         loss.backward()
         torch.nn.utils.clip_grad_norm_([runtime.model.weight], 1.0, error_if_nonfinite=True)
         optimizer.step()
-        expected.append({"step": i + 1, "loss": float(loss.detach())})
+        expected.append({"step": i + 1, "retain_index": i, "loss": float(loss.detach())})
     assert torch.equal(actual, runtime.model.weight)
     assert trace == expected
     assert torch.equal(runtime.model.bias, original["bias"])
+
+
+def test_explicit_retain_selection_and_invalid_indices():
+    _, runtime = fixture()
+    rows = [{"prompt": str(i), "answer": "a"} for i in range(8)]
+    selected = list(reversed(range(8)))
+    seen = []
+    original_loss = runtime.loss
+
+    def loss(prompt, answer):
+        seen.append(prompt)
+        return original_loss(prompt, answer)
+
+    runtime.loss = loss
+    trace = retain_repair.repair(runtime, ["weight"], rows, retain_indices=selected)
+    assert seen == [str(i) for i in selected]
+    assert [entry["retain_index"] for entry in trace] == selected
+    for invalid in ([0] * 7, [0] * 7 + [8], [0] * 7 + [True]):
+        with pytest.raises(ValueError, match="example selection"):
+            retain_repair.repair(runtime, ["weight"], rows, retain_indices=invalid)
 
 
 def test_bound_failure_restores():
@@ -74,7 +94,8 @@ def test_non_target_mutation_detected():
     assert torch.equal(runtime.model.weight, original)
 
 
-def test_actual_tiny_qwen_repair_variant(monkeypatch):
+@pytest.mark.parametrize("base_steps", [4, 8])
+def test_actual_tiny_qwen_repair_variant(monkeypatch, base_steps):
     from lacunai.erase import factoid_gradient as helper
     from tests.test_factoid_gradient import FORGET, toy
 
@@ -93,13 +114,18 @@ def test_actual_tiny_qwen_repair_variant(monkeypatch):
 
     runtime.loss = loss
     before = helper._hashes(runtime.model)
-    result = helper.propose(runtime, name, FORGET, rows, mode="npo-kl-repair", steps=1)
+    result = helper.propose(runtime, name, FORGET, rows, mode="npo-kl-repair", steps=base_steps)
     assert (
-        result["unlearning_steps"] == 1
+        result["unlearning_steps"] == base_steps
         and result["repair_steps"] == 8
-        and result["total_steps"] == 9
+        and result["total_steps"] == base_steps + 8
     )
     assert len(result["repair_trace"]) == 8
+    assert result["retain_bank_size"] == 32
+    assert result["base_retain_indices"] == list(range(base_steps))
+    assert result["repair_settings"]["retain_indices"] == list(range(8))
+    assert [entry["retain_index"] for entry in result["repair_trace"]] == list(range(8))
+    assert result["retain_coverage_indices"] == list(range(8))
     assert result["post_repair_rounded_hash"] == tensors.tensor_hash(result["replacements"][name])
     assert helper._hashes(runtime.model) == before
 
@@ -139,7 +165,7 @@ def test_tiny_qwen_matches_literal_benign(monkeypatch):
         value.backward()
         torch.nn.utils.clip_grad_norm_([parameter], 1.0, error_if_nonfinite=True)
         optimizer.step()
-        literal.append({"step": i + 1, "loss": float(value.detach())})
+        literal.append({"step": i + 1, "retain_index": i, "loss": float(value.detach())})
     assert trace == literal
     assert torch.equal(actual, parameter)
 
