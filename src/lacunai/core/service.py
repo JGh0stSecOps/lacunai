@@ -127,13 +127,15 @@ class Service:
                     "interrupted checkpoint transaction requires restoration before another edit"
                 )
 
-    def _reconcile_signed_run(self, run_id: str) -> dict[str, Any]:
+    def _reconcile_signed_run(
+        self, run_id: str, trusted_public_key: Path | None = None
+    ) -> dict[str, Any]:
         """Complete a record update interrupted after its report was signed."""
         current = self.store.get(run_id)
         directory = self.store.path(run_id)
         if current["status"] != "running" or not (directory / "signature.json").exists():
             return current
-        verify_report(directory, self.workspace / "signing" / "public.key")
+        verify_report(directory, self._verification_key(trusted_public_key))
         signed = json.loads(bounded_file(directory / "report.json", 32 * 1024**2))
         if signed.get("status") not in {"complete", "failed"} or any(
             signed.get(key) != value
@@ -148,7 +150,7 @@ class Service:
             if key not in immutable | {"schema_version", "updated_at"}
         }
         self.store.update(run_id, **fields)
-        self._authenticated(run_id)
+        self._authenticated(run_id, trusted_public_key)
         return self.store.get(run_id)
 
     def _finish(self, run_id: str, **fields: Any) -> dict[str, Any]:
@@ -182,16 +184,27 @@ class Service:
             )
             progress("report_finalization", state="failed", run_id=run_id, error=str(signing_error))
 
-    def _authenticated(self, run_id: str) -> tuple[dict[str, Any], Path]:
+    def _verification_key(self, trusted_public_key: Path | None) -> Path:
+        return (
+            trusted_public_key
+            if trusted_public_key is not None
+            else self.workspace / "signing" / "public.key"
+        )
+
+    def _authenticated(
+        self, run_id: str, trusted_public_key: Path | None = None
+    ) -> tuple[dict[str, Any], Path]:
         directory = self.store.path(run_id)
-        verify_report(directory, self.workspace / "signing" / "public.key")
+        verify_report(directory, self._verification_key(trusted_public_key))
         signed = json.loads(bounded_file(directory / "report.json", 32 * 1024**2))
         current = self.store.get(run_id)
         if any(current.get(key) != value for key, value in signed.items() if key != "updated_at"):
             raise ValueError("operational run differs from authenticated report")
         return signed, directory
 
-    def _weight_owner(self, run_id: str) -> tuple[dict[str, Any], Path]:
+    def _weight_owner(
+        self, run_id: str, trusted_public_key: Path | None = None
+    ) -> tuple[dict[str, Any], Path]:
         """Resolve only authenticated lifecycle links, never filesystem guesses."""
         chain: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -199,7 +212,7 @@ class Service:
             if run_id in seen:
                 raise ValueError("weight run chain contains a cycle")
             seen.add(run_id)
-            record, directory = self._authenticated(run_id)
+            record, directory = self._authenticated(run_id, trusted_public_key)
             if record.get("dry_run"):
                 raise ValueError("run has no applied weight snapshot")
             chain.append(record)
@@ -553,8 +566,13 @@ class Service:
             raise
 
     @_serialized
-    def verify(self, run_id: str, config: RuntimeConfig | None = None) -> dict[str, Any]:
-        parent, parent_dir = self._weight_owner(run_id)
+    def verify(
+        self,
+        run_id: str,
+        config: RuntimeConfig | None = None,
+        trusted_public_key: Path | None = None,
+    ) -> dict[str, Any]:
+        parent, parent_dir = self._weight_owner(run_id, trusted_public_key)
         if parent.get("dry_run") or not parent.get("output_fingerprint"):
             raise ValueError("run has no edited checkpoint to verify")
         spec = TargetSpec.from_path(parent_dir / "target.json")
@@ -596,20 +614,24 @@ class Service:
             raise
 
     @_serialized
-    def restore(self, run_id: str, apply: bool = False) -> dict[str, Any]:
-        candidate = self._reconcile_signed_run(run_id)
+    def restore(
+        self, run_id: str, apply: bool = False, trusted_public_key: Path | None = None
+    ) -> dict[str, Any]:
+        candidate = self._reconcile_signed_run(run_id, trusted_public_key)
         interrupted = (
             candidate["operation"] == "erase"
             and candidate["status"] in {"running", "failed"}
             and not (self.store.path(run_id) / "signature.json").exists()
         )
         if interrupted:
+            if trusted_public_key is not None:
+                raise ValueError("unsigned interrupted run has no independently trusted report")
             parent, parent_dir = candidate, self.store.path(run_id)
             snapshot, _ = _validated(parent_dir)
             if snapshot["source"] != parent["metadata"]["model"]:
                 raise ValueError("interrupted snapshot source differs from frozen run")
         else:
-            parent, parent_dir = self._weight_owner(run_id)
+            parent, parent_dir = self._weight_owner(run_id, trusted_public_key)
             snapshot = self._bound_snapshot(parent_dir)
         spec = TargetSpec.from_path(parent_dir / "target.json")
         new_id, directory = self.store.create(

@@ -186,14 +186,36 @@ def forget_command(
 
 @app.command("verify")
 def verify_command(
-    ctx: typer.Context, run_id: str, max_seconds: int = 3600, seed: int = 42, threads: int = 2
+    ctx: typer.Context,
+    run_id: str,
+    max_seconds: int = 3600,
+    seed: int = 42,
+    threads: int = 2,
+    trusted_public_key: Path | None = typer.Option(
+        None, help="Public key chosen independently to authenticate existing reports."
+    ),
 ) -> None:
-    _invoke(ctx, "verify", run_id=run_id, max_seconds=max_seconds, seed=seed, threads=threads)
+    _invoke(
+        ctx,
+        "verify",
+        run_id=run_id,
+        max_seconds=max_seconds,
+        seed=seed,
+        threads=threads,
+        trusted_public_key=trusted_public_key,
+    )
 
 
 @app.command("restore")
-def restore_command(ctx: typer.Context, run_id: str, apply: bool = False) -> None:
-    _invoke(ctx, "restore", run_id=run_id, apply=apply)
+def restore_command(
+    ctx: typer.Context,
+    run_id: str,
+    apply: bool = False,
+    trusted_public_key: Path | None = typer.Option(
+        None, help="Public key chosen independently to authenticate existing reports."
+    ),
+) -> None:
+    _invoke(ctx, "restore", run_id=run_id, apply=apply, trusted_public_key=trusted_public_key)
 
 
 @app.command("runs")

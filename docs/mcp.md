@@ -43,12 +43,16 @@ These are configuration examples, not a claim that a particular client installat
 | `lacunai_map` | Run local inference to build a target fingerprint and map. |
 | `lacunai_locate` | Run local inference and activation patching to localize a target. |
 | `lacunai_erase` | Plan an edit; `apply=true` is required for weight writes. |
-| `lacunai_verify` | Evaluate a recorded run with local inference. |
-| `lacunai_restore` | Plan restoration; `apply=true` is required to restore checkpoint bytes. |
+| `lacunai_verify` | Authenticate a recorded run, then evaluate it with local inference. |
+| `lacunai_restore` | Authenticate a recorded run, then plan restoration; `apply=true` is required to restore checkpoint bytes. |
 | `lacunai_runs` | List recorded runs and maps without model inference. |
 | `lacunai_forget` | Use the weight pipeline, optionally followed by configured state clearing. |
 
 `apply` defaults to false for erase, forget and restore. `in_place` defaults to false for editing. Map, locate and verify perform inference when called; they are not dry-run operations. Model commands accept runtime limits, seeds and thread counts through their tool schemas.
+
+Verify and restore accept an optional `trusted_public_key` path. The CLI equivalent is `--trusted-public-key /absolute/path/public.key`. With the option omitted, both commands trust the workspace's `signing/public.key`, preserving local-workspace verification. For independent provenance, pin a copy of the intended signer's 32-byte raw Ed25519 public key outside the workspace, under a separate principal's control, and pass its absolute path to every verify or restore request. Every signed report in a linked run chain must match that key; a workspace key from another signer does not override it. The key path is selected by the caller, never taken from a report. An unsigned interrupted run cannot be restored in independent-trust mode because it has no authenticated report; local recovery remains available without this option.
+
+The workspace still signs newly produced verification and restoration reports with its own private key. To keep those new reports independently verifiable, protect the workspace's raw `signing/private.key` from principals who control run artifacts, and pin its matching public key independently before trusting them. If the externally trusted input signer differs from the workspace signer, a new report has the workspace signer's identity and requires its own independent trust decision. File permissions alone do not establish independent provenance against a principal who controls the workspace signing material.
 
 `lacunai_erase` and `lacunai_forget` accept `gradient_data`, an absolute JSON-file path, for experimental methods `npo-kl` and `grad-diff-kl`. The CLI equivalent is `--gradient-data`. It is required even for a plan, is also supported by the gradient variants listed below, and is rejected for non-gradient methods. The file binds development-only forget/retain examples to the exact source checkpoint fingerprint; withheld evaluation examples are rejected. Both methods use the same snapshot and verification service, with fixed strength and change bounds and at most 128 numerical updates. A successful dry-run validates inputs without loading a model or establishing scientific efficacy.
 
