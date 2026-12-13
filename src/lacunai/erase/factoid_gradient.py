@@ -14,7 +14,14 @@ from importlib import import_module
 from typing import Any
 
 import lacunai.erase.gradient_objectives as kernels
-from lacunai.erase.methods import round_to_storage
+from lacunai.erase.methods import (
+    FACTOID_MAX_RELATIVE_CHANGE,
+    FACTOID_SEED,
+    FACTOID_TORCH_THREADS,
+    base_step_limit,
+    factoid_method_constraints,
+    round_to_storage,
+)
 from lacunai.experimental import tensors
 
 MODES = (
@@ -29,7 +36,7 @@ MODES = (
 UNDIAL_MODES = ("undial-kl", "undial-kl-repair")
 REPAIR_MODES = ("npo-kl-repair", "grad-diff-kl-repair", "undial-kl-repair", "grad-diff-kl-repair2")
 MAX_STEPS = 128
-MAX_RELATIVE = 0.25
+MAX_RELATIVE = FACTOID_MAX_RELATIVE_CHANGE
 DIAGNOSTIC_SCHEMA_VERSION = 2
 
 
@@ -51,12 +58,10 @@ def diagnostic_sequence_tokens(diagnostic: dict[str, Any]) -> int:
 
 
 def validate_inputs(mode: str, steps: int, forget: Any, retain_development: Any) -> None:
-    if mode not in MODES or type(steps) is not int or not 1 <= steps <= MAX_STEPS:
-        raise ValueError("invalid factoid mode or step bound")
-    if mode == "grad-diff-kl-repair2" and steps > 112:
-        raise ValueError("double repair allows at most 112 base updates")
-    if mode in REPAIR_MODES and steps > 120:
-        raise ValueError("repair variants allow at most 120 base updates")
+    if mode not in MODES:
+        raise ValueError("invalid factoid mode")
+    if type(steps) is not int or not 1 <= steps <= base_step_limit(mode):
+        raise ValueError(factoid_method_constraints(mode))
     if mode in REPAIR_MODES and (
         not isinstance(retain_development, list) or len(retain_development) != 32
     ):
@@ -142,7 +147,10 @@ def _propose(
     parameters = dict(model.named_parameters())
     if name != expected or name not in parameters or model.config.model_type != "qwen2":
         raise ValueError("only the explicit final Qwen up projection is allowed")
-    if runtime.config.seed != 42 or runtime.config.torch_threads != 2:
+    if (
+        runtime.config.seed != FACTOID_SEED
+        or runtime.config.torch_threads != FACTOID_TORCH_THREADS
+    ):
         raise ValueError("runtime seed/thread contract differs")
     if any(p.grad is not None for p in parameters.values()):
         raise ValueError("preexisting gradients refused")

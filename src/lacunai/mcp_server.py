@@ -8,6 +8,17 @@ from typing import Any
 
 def invoke(workspace: Path, operation: str, **kwargs: Any) -> dict[str, Any]:
     try:
+        if operation in {"erase", "forget"}:
+            from .erase.methods import validate_method_options
+
+            validate_method_options(
+                kwargs.get("method", ""),
+                strength=kwargs.get("strength", 1.0),
+                max_relative_change=kwargs.get("max_relative_change", 0.25),
+                steps=kwargs.get("steps", 12),
+                seed=kwargs.get("seed", 42),
+                torch_threads=kwargs.get("threads", 2),
+            )
         from .core.service import Service
         from .core.spec import RuntimeConfig
 
@@ -43,12 +54,14 @@ def build_server(workspace: Path) -> Any:
     def lacunai_map(
         model: str, target: str, max_seconds: int = 3600, seed: int = 42, threads: int = 2
     ) -> dict[str, Any]:
+        """Map a target; max_seconds is checked between model calls, not during one call."""
         return invoke(workspace, "map", **{k: v for k, v in locals().items() if k != "workspace"})
 
     @server.tool()
     def lacunai_locate(
         model: str, target: str, max_seconds: int = 3600, seed: int = 42, threads: int = 2
     ) -> dict[str, Any]:
+        """Locate a target; max_seconds is checked between model calls, not during one call."""
         return invoke(
             workspace, "locate", **{k: v for k, v in locals().items() if k != "workspace"}
         )
@@ -69,6 +82,14 @@ def build_server(workspace: Path) -> Any:
         seed: int = 42,
         threads: int = 2,
     ) -> dict[str, Any]:
+        """Plan or apply an edit. The seven factoid methods are npo-kl, grad-diff-kl,
+        undial-kl, npo-kl-repair, grad-diff-kl-repair, undial-kl-repair, and
+        grad-diff-kl-repair2. They require strength 1, relative-change bound 0.25, seed 42,
+        2 threads, and the final Qwen2 MLP up_proj.weight matrix in CPU float32. Base-step
+        maxima are 128 for the first three methods, 120 for single-repair variants, and 112
+        for grad-diff-kl-repair2. max_seconds is cooperative: it is checked between model
+        operations and cannot interrupt a single long model call.
+        """
         return invoke(workspace, "erase", **{k: v for k, v in locals().items() if k != "workspace"})
 
     @server.tool()
@@ -89,6 +110,13 @@ def build_server(workspace: Path) -> Any:
         state_config: str | None = None,
         state_scopes: list[str] | None = None,
     ) -> dict[str, Any]:
+        """Forget using the same limits as lacunai_erase: npo-kl, grad-diff-kl, undial-kl,
+        npo-kl-repair, grad-diff-kl-repair, undial-kl-repair, and grad-diff-kl-repair2 use
+        strength 1, relative-change bound 0.25, seed 42, 2 threads, and the final Qwen2 MLP
+        up_proj.weight matrix in CPU float32. Base-step maxima are 128 for the first three,
+        120 for single-repair variants, and 112 for grad-diff-kl-repair2. max_seconds is
+        cooperative: it is checked between model operations and cannot interrupt a long call.
+        """
         return invoke(
             workspace, "forget", **{k: v for k, v in locals().items() if k != "workspace"}
         )
@@ -97,6 +125,7 @@ def build_server(workspace: Path) -> Any:
     def lacunai_verify(
         run_id: str, max_seconds: int = 3600, seed: int = 42, threads: int = 2
     ) -> dict[str, Any]:
+        """Verify a run; max_seconds is checked between model calls, not during one call."""
         return invoke(
             workspace, "verify", **{k: v for k, v in locals().items() if k != "workspace"}
         )
