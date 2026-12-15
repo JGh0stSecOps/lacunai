@@ -15,7 +15,7 @@ Both interfaces expose the same mapping, editing, verification and restoration s
 > Tests, signatures, and exact restoration validate specific behavior or artifact
 > integrity; they do not prove that a model has forgotten information permanently.
 
-An editing model interprets the target and diagnostic evidence, then proposes a constrained JSON specification. Numerical code applies the edit. Independent evaluation measures recoverability and collateral damage. Weight-space programming is a research hypothesis; an incorrect answer or refusal does not demonstrate information deletion.
+Ordinary CLI and MCP `erase` and `forget` operations pass supplied targets and methods to the shared numerical service; they do not ask an editing model to generate an edit specification. The model-generated, constrained JSON proposal belongs to the separate historical Chinese editor pilot, invoked through the explicitly enabled `lacunai experimental run` workflow. In both paths, numerical code owns weight arithmetic, and independent evaluation measures recoverability and collateral damage. Weight-space programming is a research hypothesis; an incorrect answer or refusal does not demonstrate information deletion.
 
 ## Current experiment: connected facts
 
@@ -75,7 +75,8 @@ The shared service supports local Hugging Face safetensors checkpoints with Qwen
 ## Boundaries
 
 - Weight writes are dry-run by default; `--apply` is required. `map`, `locate`, and `verify` execute local inference when invoked. Historical batch execution still requires its explicit enablement and approved contract.
-- The editor supplies a structured specification, never executable code or invented replacement weights.
+- Ordinary CLI and MCP `erase` and `forget` calls use the supplied method and shared numerical service; they do not invoke the historical editor or generate a specification with a model.
+- The historical Chinese pilot's model-generated structured specification is limited to the opt-in `lacunai experimental run` editor workflow. It supplies neither executable code nor replacement weights; numerical code applies the constrained operation.
 - Tensor operations are allowlisted and checked for shape, dtype, finiteness, bounded change, source identity and checkpoint reload integrity.
 - Outputs default to new paths. `--in-place` requires explicit selection and `--apply`; snapshots are mandatory before edits. Promotion is manual.
 - Development examples, evaluation examples, raw outputs and code-computed results have distinct roles.

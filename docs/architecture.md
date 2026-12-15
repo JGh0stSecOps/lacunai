@@ -14,7 +14,7 @@ describe any positive finding as reduced recoverability under the stated tests.
 
 Status: implemented software interfaces and an executed single-fact experiment. Two methods passed that experiment's narrow contract; a fresh supplement was inconclusive. The [results](results.md) record both outcomes and the observed limitations.
 
-Decision: keep NeurAIlyzer responsible for time-based state hygiene and put model-side work in LacunAI. CLI and MCP call one `core.service.Service`; neither owns a second numerical pipeline. NeurAIlyzer has no reverse dependency. `lacunai[state]` is an explicit optional dependency and does not make state clearing automatic.
+Decision: keep NeurAIlyzer responsible for time-based state hygiene and put model-side work in LacunAI. The CLI's `map`, `locate`, `erase`, `forget`, `verify`, `restore` and `runs` commands forward through `mcp_server.invoke`, and MCP tools call the same `core.service.Service`; neither transport owns a second numerical pipeline. In ordinary `erase` and `forget` calls, that service applies the supplied method and does not invoke an editing model to generate a specification. NeurAIlyzer has no reverse dependency. `lacunai[state]` is an explicit optional dependency and does not make state clearing automatic.
 
 | Package | Responsibility |
 | --- | --- |
@@ -28,7 +28,7 @@ Decision: keep NeurAIlyzer responsible for time-based state hygiene and put mode
 
 The built-in loader supports local safetensors Qwen2/Llama gated MLP checkpoints, CPU float32. It does not resolve hosted model names or download missing artifacts. Seeds, thread limits and time budgets are explicit. Map/locate/verify run inference when requested; erase/forget/restore default to plans and require `apply` for weight or state writes. Explicit in-place operation is supported only through the same snapshot path. A plan may write a run record and signed report, but never loads the model or changes weights.
 
-A frozen target separates mapping development prompts, withheld recall probes and retain prompts. Fingerprints alone are correlational; activation patching supplies bounded causal evidence. `rank-one` uses a ROME-inspired diagonal approximation, not the full ROME/MEMIT algorithms. None of these methods proves knowledge is absent. The default CLI is not an autonomous editor agent: supplied target specifications and numerical methods are explicit. The historical constrained session-editor workflow remains available below.
+A frozen target separates mapping development prompts, withheld recall probes and retain prompts. Fingerprints alone are correlational; activation patching supplies bounded causal evidence. `rank-one` uses a ROME-inspired diagonal approximation, not the full ROME/MEMIT algorithms. None of these methods proves knowledge is absent. The default CLI and MCP are not autonomous editor agents: supplied target specifications and numerical methods are explicit. Model-generated constrained specifications belong only to the historical Chinese local-editor batch, exposed as the separately opt-in `lacunai experimental run` described below.
 
 Ed25519 report signatures cover report bytes and frozen supporting artifacts. Verification requires a separately pinned public key. Mutable operational metadata is frozen into signed evidence before later restoration events. Signing keys live outside source checkouts. A signature authenticates integrity against that key, not scientific validity.
 
@@ -44,7 +44,7 @@ Consequences: model numerical dependencies and the optional state/MCP dependenci
 | `experimental.data` | Construct synthetic development, withheld and retain examples. |
 | `experimental.tensors` | Diagnose activations, execute allowed tensor edits, train bounded baselines and validate checkpoints. |
 | `validation` | Validate externally supplied frozen JSON through the same strict edit parser, without loading models. |
-| `experimental.editor` | Parse declarative specifications; preserve the historical local-editor adapter separately. |
+| `experimental.editor` | Generate and parse constrained declarative specifications for the historical Chinese local-editor batch only; it is not called by ordinary CLI or MCP `erase` and `forget` operations. |
 | `experimental.evaluation` | Score raw responses and compute comparisons against frozen criteria. |
 | `experimental.runner` | Orchestrate controls, candidates and benign relearning; independently verify evidence. |
 | `experimental.resources` | Observe host workloads and pressure; abort within the approved resource envelope. |
