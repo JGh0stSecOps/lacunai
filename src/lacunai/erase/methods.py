@@ -16,10 +16,58 @@ REPAIR_METHODS = {
     "grad-diff-kl-repair2",
 }
 FACTOID_METHODS = {"npo-kl", "grad-diff-kl", "undial-kl"} | REPAIR_METHODS
+FACTOID_STRENGTH = 1.0
+FACTOID_MAX_RELATIVE_CHANGE = 0.25
+FACTOID_SEED = 42
+FACTOID_TORCH_THREADS = 2
+FACTOID_TENSOR_FAMILY = "final Qwen2 MLP up_proj.weight matrix (CPU float32)"
 
 
 def base_step_limit(method: str) -> int:
     return 112 if method == "grad-diff-kl-repair2" else 120 if method in REPAIR_METHODS else 128
+
+
+def validate_method_options(
+    method: str,
+    *,
+    strength: Any,
+    max_relative_change: Any,
+    steps: Any,
+    seed: Any,
+    torch_threads: Any,
+) -> None:
+    """Reject unsupported factoid settings before creating work or loading a model."""
+    if method not in FACTOID_METHODS:
+        return
+    if (
+        type(strength) not in (int, float)
+        or strength != FACTOID_STRENGTH
+        or type(max_relative_change) not in (int, float)
+        or max_relative_change != FACTOID_MAX_RELATIVE_CHANGE
+        or type(steps) is not int
+        or not 1 <= steps <= base_step_limit(method)
+        or type(seed) is not int
+        or seed != FACTOID_SEED
+        or type(torch_threads) is not int
+        or torch_threads != FACTOID_TORCH_THREADS
+    ):
+        raise ValueError(f"{factoid_method_constraints(method)}")
+
+
+def factoid_method_constraints(method: str) -> str:
+    if method not in FACTOID_METHODS:
+        raise ValueError("unknown factoid gradient method")
+    updates = (
+        "1..112 base updates plus 16 repair updates"
+        if method == "grad-diff-kl-repair2"
+        else "1..120 base updates plus 8 repair updates"
+        if method in REPAIR_METHODS
+        else "1..128 updates"
+    )
+    return (
+        "factoid gradient settings require strength 1, relative-change bound 0.25, "
+        f"seed 42, 2 threads, and {updates}; tensor family: {FACTOID_TENSOR_FAMILY}"
+    )
 
 
 METHOD_INFO = {

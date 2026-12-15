@@ -386,15 +386,23 @@ class Service:
         from lacunai.erase.methods import (
             FACTOID_METHODS,
             METHOD_INFO,
-            REPAIR_METHODS,
             apply_method,
-            base_step_limit,
             touched_tensors,
+            validate_method_options,
         )
 
         if method not in METHOD_INFO:
             raise ValueError("unknown erasure method")
-        spec, config = TargetSpec.from_path(target), config or RuntimeConfig()
+        config = config or RuntimeConfig()
+        validate_method_options(
+            method,
+            strength=strength,
+            max_relative_change=max_relative_change,
+            steps=steps,
+            seed=config.seed,
+            torch_threads=config.torch_threads,
+        )
+        spec = TargetSpec.from_path(target)
         development_data = None
         development_metadata = None
         if method in FACTOID_METHODS:
@@ -402,24 +410,6 @@ class Service:
 
             if gradient_data is None:
                 raise ValueError("gradient_data is required for factoid gradient methods")
-            if (
-                type(strength) not in (int, float)
-                or type(max_relative_change) not in (int, float)
-                or strength != 1.0
-                or max_relative_change != 0.25
-                or type(steps) is not int
-                or not 1 <= steps <= base_step_limit(method)
-            ):
-                raise ValueError(
-                    "factoid gradient settings require strength 1, bound 0.25 and base steps "
-                    + (
-                        "1..112 plus 16 repair updates"
-                        if method == "grad-diff-kl-repair2"
-                        else "1..120 plus 8 repair updates"
-                        if method in REPAIR_METHODS
-                        else "1..128"
-                    )
-                )
             raw_data = bounded_file(gradient_data)
             development_data = load_factoid_data(gradient_data, spec)
             from lacunai.erase.factoid_gradient import validate_inputs
@@ -684,6 +674,17 @@ class Service:
         state_scopes: list[str] | None = None,
         gradient_data: Path | None = None,
     ) -> dict[str, Any]:
+        from lacunai.erase.methods import validate_method_options
+
+        config = config or RuntimeConfig()
+        validate_method_options(
+            method,
+            strength=strength,
+            max_relative_change=max_relative_change,
+            steps=steps,
+            seed=config.seed,
+            torch_threads=config.torch_threads,
+        )
         from lacunai.adapters.neurailyzer import preflight, wipe_state
 
         protected = [model, self.workspace] + ([output] if output is not None else [])

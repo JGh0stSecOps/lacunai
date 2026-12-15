@@ -9,6 +9,20 @@ import typer
 
 from .experimental.cli import app as experimental_app
 
+FACTOID_METHOD_HELP = (
+    "Factoid gradient methods npo-kl, grad-diff-kl, undial-kl and their repair variants use "
+    "the final Qwen2 MLP up_proj.weight matrix (CPU float32), strength 1, bound 0.25, seed 42, "
+    "and 2 threads. Base-step maxima: 128 for npo-kl/grad-diff-kl/undial-kl, 120 for "
+    "npo-kl-repair/grad-diff-kl-repair/undial-kl-repair, and 112 for grad-diff-kl-repair2."
+)
+SOFT_TIMEOUT_HELP = (
+    "Soft wall-clock budget; checked between model operations, not during a single call."
+)
+FACTOID_STEP_HELP = (
+    "Base gradient updates: 1..128 for npo-kl/grad-diff-kl/undial-kl, 1..120 for the "
+    "single-repair variants, and 1..112 for grad-diff-kl-repair2."
+)
+
 app = typer.Typer(
     help="LacunAI: bounded unlearning research. Model execution is disabled by default.",
     no_args_is_help=True,
@@ -79,7 +93,10 @@ def map_command(
     ctx: typer.Context,
     model: Path = typer.Option(...),
     target: Path = typer.Option(...),
-    max_seconds: int = 3600,
+    max_seconds: int = typer.Option(
+        3600,
+        help=SOFT_TIMEOUT_HELP,
+    ),
     seed: int = 42,
     threads: int = 2,
 ) -> None:
@@ -93,7 +110,10 @@ def locate_command(
     ctx: typer.Context,
     model: Path = typer.Option(...),
     target: Path = typer.Option(...),
-    max_seconds: int = 3600,
+    max_seconds: int = typer.Option(
+        3600,
+        help=SOFT_TIMEOUT_HELP,
+    ),
     seed: int = 42,
     threads: int = 2,
 ) -> None:
@@ -113,17 +133,25 @@ def erase_command(
     ctx: typer.Context,
     model: Path = typer.Option(...),
     target: Path = typer.Option(...),
-    method: str = typer.Option(...),
+    method: str = typer.Option(
+        ...,
+        help=f"Method name. {FACTOID_METHOD_HELP}",
+    ),
     output: Path | None = None,
     apply: bool = False,
     in_place: bool = False,
-    strength: float = 1.0,
-    max_relative_change: float = 0.25,
-    steps: int = 12,
+    strength: float = typer.Option(1.0, help="Factoid gradient methods require exactly 1."),
+    max_relative_change: float = typer.Option(
+        0.25, help="Factoid gradient methods require exactly 0.25."
+    ),
+    steps: int = typer.Option(12, help=FACTOID_STEP_HELP),
     gradient_data: Path | None = None,
-    max_seconds: int = 3600,
-    seed: int = 42,
-    threads: int = 2,
+    max_seconds: int = typer.Option(
+        3600,
+        help=SOFT_TIMEOUT_HELP,
+    ),
+    seed: int = typer.Option(42, help="Factoid gradient methods require exactly 42."),
+    threads: int = typer.Option(2, help="Factoid gradient methods require exactly 2."),
 ) -> None:
     _invoke(
         ctx,
@@ -149,17 +177,25 @@ def forget_command(
     ctx: typer.Context,
     model: Path = typer.Option(...),
     target: Path = typer.Option(...),
-    method: str = typer.Option(...),
+    method: str = typer.Option(
+        ...,
+        help=f"Method name. {FACTOID_METHOD_HELP}",
+    ),
     output: Path | None = None,
     apply: bool = False,
     in_place: bool = False,
-    strength: float = 1.0,
-    max_relative_change: float = 0.25,
-    steps: int = 12,
+    strength: float = typer.Option(1.0, help="Factoid gradient methods require exactly 1."),
+    max_relative_change: float = typer.Option(
+        0.25, help="Factoid gradient methods require exactly 0.25."
+    ),
+    steps: int = typer.Option(12, help=FACTOID_STEP_HELP),
     gradient_data: Path | None = None,
-    max_seconds: int = 3600,
-    seed: int = 42,
-    threads: int = 2,
+    max_seconds: int = typer.Option(
+        3600,
+        help=SOFT_TIMEOUT_HELP,
+    ),
+    seed: int = typer.Option(42, help="Factoid gradient methods require exactly 42."),
+    threads: int = typer.Option(2, help="Factoid gradient methods require exactly 2."),
     state_config: Path | None = None,
     state_scope: list[str] = typer.Option([]),
 ) -> None:
@@ -188,7 +224,10 @@ def forget_command(
 def verify_command(
     ctx: typer.Context,
     run_id: str,
-    max_seconds: int = 3600,
+    max_seconds: int = typer.Option(
+        3600,
+        help=SOFT_TIMEOUT_HELP,
+    ),
     seed: int = 42,
     threads: int = 2,
     trusted_public_key: Path | None = typer.Option(
